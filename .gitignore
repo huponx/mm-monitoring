@@ -1,0 +1,19 @@
+# Local run artifacts of the workflows and of the scripts
+diff.txt
+drift.txt
+comment.md
+prometheus.tgz
+prom/
+mimirtool
+
+# Temporary input of the repository ruleset (README, "Set up the repository")
+main-ruleset.json
+
+# macOS
+.DS_Store
+
+# Editors and IDEs
+.idea/
+.vscode/
+*.swp
+*~
