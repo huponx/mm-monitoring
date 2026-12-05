@@ -1,0 +1,60 @@
+# Alerts of audit (the audit trail service and its worker). Loaded into Grafana Cloud by scripts/load-grafana.sh, next to
+# the generic ones of platform.yaml. Thresholds are a starting point: tune them to the volume of the system.
+# The runbook is audit/README.md ("Runbook").
+groups:
+  - name: audit
+    rules:
+      # the stored events no longer match their hash chain: one was changed or removed. Treat as a security incident.
+      - alert: AuditChainBroken
+        expr: audit_chain_ok == 0
+        for: 0m
+        labels: {severity: critical}
+        annotations:
+          summary: "the hash chain of the audit trail is broken"
+          description: "Run Verify in the admin app (Audit > Integrity) for the first broken event, and compare it with a database backup."
+
+      # events are lost on their way to the audit service
+      - alert: AuditClientDroppingEvents
+        expr: sum by (service) (increase(audit_client_events_total{outcome="dropped"}[15m])) > 0
+        for: 0m
+        labels: {severity: critical}
+        annotations:
+          summary: "a service dropped {{ $value | printf \"%.0f\" }} audit events in 15 minutes"
+          description: "The audit service is down or rejecting the events (rate limit, permission audit:event:write). Critical events wait in the outbox; the others are gone."
+
+      - alert: AuditStreamBacklog
+        expr: audit_stream_lag > 5000
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} audit events wait in the stream: the worker is slow or down"
+
+      - alert: AuditStreamDeadLetters
+        expr: increase(audit_stream_events_dead_total[30m]) > 0
+        for: 0m
+        labels: {severity: warning}
+        annotations:
+          summary: "audit stream entries were moved to the dead stream"
+          description: "Read audit:events:dead in Redis: an entry could not be stored (invalid, or the database refused it)."
+
+      - alert: AuditExportsStuck
+        expr: audit_exports_queued > 0 and audit_exports_running == 0
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "audit exports are queued and none runs: the worker is not building them"
+
+      - alert: AuditExportsFailing
+        expr: sum(increase(audit_exports_total{outcome="failed"}[1h])) > 3
+        for: 0m
+        labels: {severity: warning}
+        annotations:
+          summary: "audit exports fail ({{ $value | printf \"%.0f\" }} in the last hour)"
+
+      # the purge by retention does not run: the oldest event is far older than the longest retention (3650 days)
+      - alert: AuditPurgeStalled
+        expr: time() - audit_oldest_event_timestamp_seconds > 86400 * 3700
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: "the audit trail holds events older than the longest retention: the purge does not run"
