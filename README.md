@@ -17,6 +17,7 @@ scripts/                   load-grafana.sh (publish), check-monitoring.sh (offli
 | File | What |
 |---|---|
 | `rules/platform.yaml` | Everything generic, written over labels (`job`, `namespace`, `pod`, `route`, `grpc_service`), never over a service name: `ServiceDown`, `GRPCErrorRatioHigh`, `GRPCLatencyHigh`, `HTTP5xxRatioHigh` (services and ingress), `JobFailed` (bvchain, bvreport), `PodRestarting`, `PodNotReady`, `PodNearResourceLimit` (memory and CPU throttling, only where a limit exists), `AutoscalerAtMax`, `NodeDiskFilling`, `NodeMemoryHigh` |
+| `rules/gatekeeper.yaml` | `POST /graphql` of the gateway (`gatekeeper_graphql_*`): `GraphQLInvalidRequests` (a web app and the gateway disagree on a field), `GraphQLFieldErrorsHigh`, `GraphQLRateLimited`, `GraphQLDocumentsRefused` |
 | `rules/courier.yaml` | The queue and the deliveries (`courier_*`), `CourierMetricsMissing`, `CourierWorkerRestarting` |
 | `dashboards/platform.json` | **One generic dashboard for every service**, picked with the `service` variable (RED, pods against requests and limits, replicas, autoscaler, ingress). A new service appears as soon as its chart sets `application.metrics.enabled` |
 | `dashboards/{courier,identity,gatekeeper,dictionary-worker}.json` | Only for a service with metrics of its own |

@@ -1,0 +1,97 @@
+# promtool test rules monitoring/tests/gatekeeper_test.yaml
+rule_files:
+  - ../rules/gatekeeper.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # invalid documents at 0.2/s for 15 minutes fire; the same count of ok requests does not
+  - interval: 1m
+    input_series:
+      - series: 'gatekeeper_graphql_requests_total{namespace="application",job="gatekeeper",outcome="invalid"}'
+        values: '0+12x30'
+      - series: 'gatekeeper_graphql_requests_total{namespace="application",job="gatekeeper",outcome="ok"}'
+        values: '0+600x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: GraphQLInvalidRequests
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application, job: gatekeeper}
+            exp_annotations:
+              summary: "gatekeeper refuses 0.2 GraphQL documents per second as invalid"
+              description: "A web app and the gateway disagree on a field (name or argument type). Compare graphql-fields.json in web/packages/auth-client with gatekeeper/internal/bff/testdata, and the versions that run."
+      - eval_time: 20m
+        alertname: GraphQLFieldErrorsHigh
+        exp_alerts: []
+
+  # most of the requests have a failed field, with some traffic: fires; the same ratio with almost no traffic does not
+  - interval: 1m
+    input_series:
+      - series: 'gatekeeper_graphql_requests_total{namespace="application",job="gatekeeper",outcome="field_errors"}'
+        values: '0+30x40'
+      - series: 'gatekeeper_graphql_requests_total{namespace="application",job="gatekeeper",outcome="ok"}'
+        values: '0+10x40'
+      - series: 'gatekeeper_graphql_requests_total{namespace="quiet",job="gatekeeper",outcome="field_errors"}'
+        values: '0+1x40'
+      - series: 'gatekeeper_graphql_requests_total{namespace="quiet",job="gatekeeper",outcome="ok"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: GraphQLFieldErrorsHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application, job: gatekeeper}
+            exp_annotations:
+              summary: "75% of the GraphQL requests of gatekeeper have a failed field"
+              description: "A service behind the gateway is failing (look at grpc_client_* per upstream on the Gatekeeper dashboard), or a permission was removed from many users."
+
+  # 429 at 1/s for 15 minutes fires
+  - interval: 1m
+    input_series:
+      - series: 'gatekeeper_graphql_requests_total{namespace="application",job="gatekeeper",outcome="rate_limited"}'
+        values: '0+60x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: GraphQLRateLimited
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application, job: gatekeeper}
+            exp_annotations:
+              summary: "gatekeeper answers 1.0 GraphQL requests per second with 429"
+              description: "The limit is per user and per pod (GATEKEEPER_GRAPHQL_RATE, GATEKEEPER_GRAPHQL_BURST). A web app that loops, or a caller that should not use the endpoint."
+
+  # probing: more than 20 refused documents in 15 minutes
+  - interval: 1m
+    input_series:
+      - series: 'gatekeeper_graphql_requests_total{namespace="application",job="gatekeeper",outcome="introspection"}'
+        values: '0+3x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: GraphQLDocumentsRefused
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application, job: gatekeeper}
+            exp_annotations:
+              summary: "gatekeeper refused 45 GraphQL documents in 15 minutes for their size or for introspection"
+              description: "The web apps send neither. Look at the access logs of /graphql for the caller."
+
+  # most requests make 64 calls: fires; requests of a few calls do not
+  - interval: 1m
+    input_series:
+      - series: 'gatekeeper_graphql_upstream_calls_bucket{namespace="application",job="gatekeeper",le="32"}'
+        values: '0+0x40'
+      - series: 'gatekeeper_graphql_upstream_calls_bucket{namespace="application",job="gatekeeper",le="64"}'
+        values: '0+60x40'
+      - series: 'gatekeeper_graphql_upstream_calls_bucket{namespace="application",job="gatekeeper",le="+Inf"}'
+        values: '0+60x40'
+      - series: 'gatekeeper_graphql_upstream_calls_bucket{namespace="small",job="gatekeeper",le="32"}'
+        values: '0+60x40'
+      - series: 'gatekeeper_graphql_upstream_calls_bucket{namespace="small",job="gatekeeper",le="64"}'
+        values: '0+60x40'
+      - series: 'gatekeeper_graphql_upstream_calls_bucket{namespace="small",job="gatekeeper",le="+Inf"}'
+        values: '0+60x40'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: GraphQLUpstreamCallsHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application, job: gatekeeper}
+            exp_annotations:
+              summary: "5% of the GraphQL requests of gatekeeper make more than 62 calls to the services"
+              description: "Compare with the Gatekeeper dashboard (upstream calls per request). A document that asks for many aliases of users(ids:) or workspaces { members } is refused above 120 calls."
