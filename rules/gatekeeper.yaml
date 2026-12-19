@@ -1,0 +1,54 @@
+# Alerts of gatekeeper beyond the generic ones of platform.yaml: POST /graphql (`gatekeeper_graphql_*`). Loaded into Grafana Cloud
+# by scripts/load-grafana.sh. Thresholds are a starting point: tune them to the traffic. The reference is gatekeeper/README.md ("GraphQL").
+groups:
+  - name: gatekeeper-graphql
+    rules:
+      # a document the gateway refuses as malformed (does not parse or validate): a web app that sends a document the gateway does not
+      # know, as after a release of one without the other. The users see panels that do not load.
+      - alert: GraphQLInvalidRequests
+        expr: sum by (namespace, job) (rate(gatekeeper_graphql_requests_total{outcome="invalid"}[5m])) > 0.1
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.job }} refuses {{ $value | printf \"%.1f\" }} GraphQL documents per second as invalid"
+          description: "A web app and the gateway disagree on a field (name or argument type). Compare graphql-fields.json in web/packages/auth-client with gatekeeper/internal/bff/testdata, and the versions that run."
+
+      # more than half of the executed requests had a failed field (a denied field counts: with a user who lacks a permission it is normal, but not for most)
+      - alert: GraphQLFieldErrorsHigh
+        expr: |
+          sum by (namespace, job) (rate(gatekeeper_graphql_requests_total{outcome="field_errors"}[10m]))
+            / sum by (namespace, job) (rate(gatekeeper_graphql_requests_total{outcome=~"ok|field_errors"}[10m])) > 0.5
+          and sum by (namespace, job) (rate(gatekeeper_graphql_requests_total{outcome=~"ok|field_errors"}[10m])) > 0.05
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the GraphQL requests of {{ $labels.job }} have a failed field"
+          description: "A service behind the gateway is failing (look at grpc_client_* per upstream on the Gatekeeper dashboard), or a permission was removed from many users."
+
+      # one user (or a script) sends more than the rate allows, for a while
+      - alert: GraphQLRateLimited
+        expr: sum by (namespace, job) (rate(gatekeeper_graphql_requests_total{outcome="rate_limited"}[5m])) > 0.5
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.job }} answers {{ $value | printf \"%.1f\" }} GraphQL requests per second with 429"
+          description: "The limit is per user and per pod (GATEKEEPER_GRAPHQL_RATE, GATEKEEPER_GRAPHQL_BURST). A web app that loops, or a caller that should not use the endpoint."
+
+      # documents refused for their size or for asking the schema: somebody is probing
+      - alert: GraphQLDocumentsRefused
+        expr: sum by (namespace, job) (increase(gatekeeper_graphql_requests_total{outcome=~"too_complex|introspection"}[15m])) > 20
+        for: 0m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.job }} refused {{ $value | printf \"%.0f\" }} GraphQL documents in 15 minutes for their size or for introspection"
+          description: "The web apps send neither. Look at the access logs of /graphql for the caller."
+
+      # the 95th percentile of the upstream calls one executed request makes: a screen makes about a dozen, the limit of a document is 120.
+      # A climb is a new screen that reads too much, or a document built to multiply the calls of a field.
+      - alert: GraphQLUpstreamCallsHigh
+        expr: histogram_quantile(0.95, sum by (namespace, job, le) (rate(gatekeeper_graphql_upstream_calls_bucket[15m]))) > 32
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "5% of the GraphQL requests of {{ $labels.job }} make more than {{ $value | printf \"%.0f\" }} calls to the services"
+          description: "Compare with the Gatekeeper dashboard (upstream calls per request). A document that asks for many aliases of users(ids:) or workspaces { members } is refused above 120 calls."
