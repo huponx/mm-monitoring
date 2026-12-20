@@ -1,0 +1,41 @@
+# Alerts of chess (games, puzzles, tournaments) and chess-worker. Loaded into Grafana Cloud by scripts/load-grafana.sh, next to the generic ones of
+# platform.yaml (ServiceDown, GRPCErrorRatioHigh, AutoscalerAtMax, and WorkerJobStale for the jobs: `clock` ends the games whose flag fell, `tournaments`
+# advances them, `puzzle_*` import puzzles). The metrics are chess_puzzle_import* (chess/internal/puzzleimport), registered by chess-worker.
+groups:
+  - name: chess
+    rules:
+      # shards wait and nobody imports them: chess-worker is down, stuck, or has no volume (shard files are on the claim chess-files)
+      - alert: ChessImportStalled
+        expr: |
+          max by (namespace) (chess_puzzle_import_pending_shards{job="chess-worker"}) > 0
+          and on (namespace) max by (namespace) (chess_puzzle_import_running_shards{job="chess-worker"}) == 0
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} puzzle import shards wait and none is being imported"
+          description: "Check the chess-worker pods and their logs (the volume /data/imports, the `puzzle_import` job in WorkerJobStale). The imports of the admin app stay at Running."
+
+      # an import was cut into shards for hours: the splitting died with its replica and nobody took it over, or the file is huge
+      - alert: ChessImportSplittingLong
+        expr: max by (namespace) (chess_puzzle_imports{job="chess-worker", status="splitting"}) > 0
+        for: 3h
+        labels: {severity: warning}
+        annotations:
+          summary: "a puzzle import has been splitting for over 3 hours"
+
+      # a failed import (a shard failed three times): the number of failed ones grew in the last hour
+      - alert: ChessImportFailed
+        expr: |
+          max by (namespace) (chess_puzzle_imports{job="chess-worker", status="failed"})
+            > max by (namespace) (chess_puzzle_imports{job="chess-worker", status="failed"} offset 1h)
+        labels: {severity: warning}
+        annotations:
+          summary: "a puzzle import failed in the last hour"
+          description: "The admin app (Chess > Manage puzzles) shows the reason; a bad file or a full database. Upload again once it is fixed: an import can be repeated."
+
+      - alert: ChessWorkerRestarting
+        expr: increase(kube_pod_container_status_restarts_total{pod=~"chess-worker-.*"}[30m]) > 1
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.pod }} restarted {{ $value | printf \"%.0f\" }} times in 30 minutes"
+          description: "The worker ends the games whose flag fell and advances the tournaments: a crash loop leaves games open past their clock."

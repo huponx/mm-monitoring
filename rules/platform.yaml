@@ -146,3 +146,50 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "{{ $labels.instance }}: {{ $value | humanizePercentage }} of the memory is in use"
+
+  # The background jobs of every service (gocommon worker.Every with a name: worker_job_*). A job that fails, stops or never ran is a
+  # silent failure: the loop logs the error and goes on, so nothing else notices. These watch every named job of every service at once.
+  # The label is `task` (`job` is the scrape target). library has its own, more exact ones (library.yaml).
+  - name: platform-jobs
+    rules:
+      # no good run for three of its intervals (at least five minutes: a job that runs every two seconds is not stale after six)
+      - alert: WorkerJobStale
+        expr: |
+          (time() - worker_job_last_success_timestamp_seconds)
+            > on (namespace, pod, task) group_left () clamp_min(3 * worker_job_interval_seconds, 300)
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.job }}: the job {{ $labels.task }} has not ended well for {{ $value | humanizeDuration }}"
+          description: "The loop logs its error and goes on, so look at the logs of {{ $labels.pod }} for the line 'worker every'. The dashboard Platform (service {{ $labels.job }}) has the runs by result."
+
+      # not one good run since the pod started, for longer than three intervals: a job that is broken from the start
+      - alert: WorkerJobNeverSucceeded
+        expr: |
+          (
+            (time() - process_start_time_seconds)
+              > on (namespace, pod) group_right () clamp_min(3 * worker_job_interval_seconds, 300)
+          )
+          unless on (namespace, pod, task) worker_job_last_success_timestamp_seconds
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.job }}: the job {{ $labels.task }} has not ended well once since {{ $labels.pod }} started"
+
+      # most of the runs of a job fail (with a few runs, so one bad run in a quiet job is not this)
+      - alert: WorkerJobFailing
+        expr: |
+          sum by (namespace, pod, task) (increase(worker_job_runs_total{result=~"error|panic"}[30m]))
+            / clamp_min(sum by (namespace, pod, task) (increase(worker_job_runs_total[30m])), 1) > 0.5
+          and sum by (namespace, pod, task) (increase(worker_job_runs_total[30m])) >= 3
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.task }} in {{ $labels.pod }} fails {{ $value | humanizePercentage }} of its runs"
+
+      - alert: WorkerJobPanicked
+        expr: sum by (namespace, pod, task) (increase(worker_job_runs_total{result="panic"}[15m])) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "the job {{ $labels.task }} of {{ $labels.pod }} panicked {{ $value | printf \"%.0f\" }} times in 15 minutes"
+          description: "A panic is a bug: the stack is in the logs ('worker every: panic')."

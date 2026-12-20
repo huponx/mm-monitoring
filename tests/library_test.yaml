@@ -1,0 +1,174 @@
+# promtool test rules monitoring/tests/library_test.yaml
+rule_files:
+  - ../rules/library.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # 10% free fires the warning only; 2% fires both
+  - interval: 1m
+    input_series:
+      - series: 'library_volume_free_bytes{namespace="application",job="library",pod="library-a"}'
+        values: '10000000000x40'
+      - series: 'library_volume_total_bytes{namespace="application",job="library",pod="library-a"}'
+        values: '100000000000x40'
+      - series: 'library_volume_free_bytes{namespace="tight",job="library",pod="library-b"}'
+        values: '2000000000x40'
+      - series: 'library_volume_total_bytes{namespace="tight",job="library",pod="library-b"}'
+        values: '100000000000x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LibraryVolumeLow
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application}
+            exp_annotations:
+              summary: "the library volume has 10% free"
+              description: "The ebooks are on the disk of the node (/data/library). Back up and prune, raise the quotas less, or grow the disk. See the dashboard Library."
+          - exp_labels: {severity: warning, namespace: tight}
+            exp_annotations:
+              summary: "the library volume has 2% free"
+              description: "The ebooks are on the disk of the node (/data/library). Back up and prune, raise the quotas less, or grow the disk. See the dashboard Library."
+      - eval_time: 30m
+        alertname: LibraryVolumeAlmostFull
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: tight}
+            exp_annotations:
+              summary: "the library volume has only 2% free: uploads will fail"
+
+  # the volume or the database is gone
+  - interval: 1m
+    input_series:
+      - series: 'library_dependency_up{namespace="application",job="library",pod="library-a",dependency="volume"}'
+        values: '0x10'
+      - series: 'library_dependency_up{namespace="application",job="library",pod="library-a",dependency="postgres"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LibraryDependencyDown
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: application, dependency: volume}
+            exp_annotations:
+              summary: "library cannot reach volume (postgres, or the volume of the files)"
+              description: "A volume that cannot be read means the hostPath /data/library is gone or not mounted; check the pod and the node."
+
+  # users at the limit: only after hours, and not for zero
+  - interval: 5m
+    input_series:
+      - series: 'library_users_at_quota{namespace="application",job="library",pod="library-a"}'
+        values: '2x100'
+      - series: 'library_users_at_quota{namespace="quiet",job="library",pod="library-b"}'
+        values: '0x300'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: LibraryUsersAtQuota
+        exp_alerts: []
+      - eval_time: 7h
+        alertname: LibraryUsersAtQuota
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application}
+            exp_annotations:
+              summary: "2 user(s) have no room left in their library storage"
+              description: "Not an outage: a user at the limit cannot upload. Raise the default or their own limit in the admin app (Library)."
+
+  # a big system fund fires; a small one does not
+  - interval: 5m
+    input_series:
+      - series: 'library_system_fund_bytes{namespace="application",job="library",pod="library-a"}'
+        values: '8589934592x30'
+      - series: 'library_system_fund_bytes{namespace="small",job="library",pod="library-b"}'
+        values: '1048576x30'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: LibrarySystemFundHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application}
+            exp_annotations:
+              summary: "the system fund holds 8GiB no user pays for"
+              description: "Open the admin app, page Library, and use Clean the fund: it gives files to holders who have room and collects the files nobody holds."
+
+  # an orphan that waited 7 h
+  - interval: 5m
+    input_series:
+      - series: 'library_oldest_orphan_age_seconds{namespace="application",job="library",pod="library-a"}'
+        values: '25200x20'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: LibraryOrphansNotCollected
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application}
+            exp_annotations:
+              summary: "a file nobody holds has waited 7h 0m 0s for the collector"
+              description: "Check library-worker (LibraryWorkerJobStale, its logs and the volume it mounts)."
+
+  # internal upload errors: 4 within 15 minutes fire, 2 do not
+  - interval: 1m
+    input_series:
+      - series: 'library_uploads_total{namespace="application",job="library",pod="library-a",result="error"}'
+        values: '0+1x30'
+      - series: 'library_uploads_total{namespace="calm",job="library",pod="library-b",result="error"}'
+        values: '0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LibraryUploadErrors
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application}
+            exp_annotations:
+              summary: "15 uploads failed with an internal error in 15 minutes"
+              description: "Look at the logs of the library pod (upload, store, disk)."
+
+  # the worker: a job last ended well 4 intervals ago fires; one that ended well recently does not; one that never did fires only
+  # once the pod is older than three of its intervals
+  - interval: 5m
+    input_series:
+      - series: 'library_worker_job_interval_seconds{namespace="application",job="library-worker",pod="lw-1",task="gc"}'
+        values: '900x300'
+      - series: 'library_worker_job_interval_seconds{namespace="application",job="library-worker",pod="lw-1",task="purge_users"}'
+        values: '600x300'
+      - series: 'library_worker_job_interval_seconds{namespace="application",job="library-worker",pod="lw-1",task="orphan_shelves"}'
+        values: '21600x300'
+      # gc ended well once, at t=0, and then never; purge_users ends well all the time; orphan_shelves never did
+      - series: 'library_worker_job_last_success_timestamp_seconds{namespace="application",job="library-worker",pod="lw-1",task="gc"}'
+        values: '0x300'
+      - series: 'library_worker_job_last_success_timestamp_seconds{namespace="application",job="library-worker",pod="lw-1",task="purge_users"}'
+        values: '0+300x300'
+      - series: 'process_start_time_seconds{namespace="application",job="library-worker",pod="lw-1"}'
+        values: '0x300'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: LibraryWorkerJobStale
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application, pod: lw-1, task: gc}
+            exp_annotations:
+              summary: "the job gc of library-worker has not ended well for 1h 0m 0s"
+              description: "gc collects the files nobody holds, purge_users removes the data of deleted accounts, orphan_shelves cleans the shelves of deleted workspaces. See the errors in the logs of the pod."
+      - eval_time: 1h
+        alertname: LibraryWorkerJobNeverSucceeded
+        exp_alerts: []
+      # 20 h later orphan_shelves (a 6 h job) has gone three intervals without a success
+      - eval_time: 8h
+        alertname: LibraryWorkerJobNeverSucceeded
+        exp_alerts: []
+      - eval_time: 19h
+        alertname: LibraryWorkerJobNeverSucceeded
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application, pod: lw-1, task: orphan_shelves, job: library-worker}
+            exp_annotations:
+              summary: "the job orphan_shelves of library-worker has not ended well since lw-1 started"
+
+  # no metrics at all: both meta alerts fire
+  - interval: 1m
+    input_series: []
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LibraryMetricsMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: library}
+            exp_annotations:
+              summary: "no library metrics for 10 minutes: library is down or Alloy cannot scrape it"
+              description: "Check the library pods, the annotation prometheus.io/scrape (chart application.metrics.enabled) and the Alloy targets."
+      - eval_time: 15m
+        alertname: LibraryWorkerMetricsMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: library-worker}
+            exp_annotations:
+              summary: "no library-worker metrics for 10 minutes: the worker is down (files of deleted books stay on the disk, deleted accounts are not purged)"

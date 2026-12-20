@@ -1,0 +1,81 @@
+# promtool test rules monitoring/tests/worker_jobs_test.yaml
+rule_files:
+  - ../rules/platform.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # billing: "generate" (every hour) last ended well at t=0 and has not since; "notify" ends well every 5 minutes; "operations" never did
+  # but the pod is young. A job with a two second interval is not stale after six seconds: the floor is five minutes.
+  - interval: 5m
+    input_series:
+      - series: 'worker_job_interval_seconds{namespace="application",job="billing-worker",pod="bw-1",task="generate"}'
+        values: '3600x100'
+      - series: 'worker_job_interval_seconds{namespace="application",job="billing-worker",pod="bw-1",task="notify"}'
+        values: '300x100'
+      - series: 'worker_job_interval_seconds{namespace="application",job="billing-worker",pod="bw-1",task="operations"}'
+        values: '3600x100'
+      - series: 'worker_job_interval_seconds{namespace="application",job="chess-worker",pod="cw-1",task="puzzle_import"}'
+        values: '2x100'
+      - series: 'worker_job_last_success_timestamp_seconds{namespace="application",job="billing-worker",pod="bw-1",task="generate"}'
+        values: '0x100'
+      - series: 'worker_job_last_success_timestamp_seconds{namespace="application",job="billing-worker",pod="bw-1",task="notify"}'
+        values: '0+300x100'
+      - series: 'worker_job_last_success_timestamp_seconds{namespace="application",job="chess-worker",pod="cw-1",task="puzzle_import"}'
+        values: '0+300x100'
+      - series: 'process_start_time_seconds{namespace="application",job="billing-worker",pod="bw-1"}'
+        values: '0x100'
+      - series: 'process_start_time_seconds{namespace="application",job="chess-worker",pod="cw-1"}'
+        values: '0x100'
+    alert_rule_test:
+      # 1 h after the last good run of generate (3 intervals = 3 h): not yet
+      - eval_time: 1h
+        alertname: WorkerJobStale
+        exp_alerts: []
+      - eval_time: 4h
+        alertname: WorkerJobStale
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application, job: billing-worker, pod: bw-1, task: generate}
+            exp_annotations:
+              summary: "billing-worker: the job generate has not ended well for 4h 0m 0s"
+              description: "The loop logs its error and goes on, so look at the logs of bw-1 for the line 'worker every'. The dashboard Platform (service billing-worker) has the runs by result."
+      # operations never ended well and the pod is older than three of its intervals (3 h): fires after the 10 minutes of `for`
+      - eval_time: 1h
+        alertname: WorkerJobNeverSucceeded
+        exp_alerts: []
+      - eval_time: 4h
+        alertname: WorkerJobNeverSucceeded
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application, job: billing-worker, pod: bw-1, task: operations}
+            exp_annotations:
+              summary: "billing-worker: the job operations has not ended well once since bw-1 started"
+
+  # half of the runs fail with enough runs: fires; the same ratio with two runs, and a good job, do not; a panic fires its own alert
+  - interval: 1m
+    input_series:
+      - series: 'worker_job_runs_total{namespace="application",job="integration",pod="i-1",task="sync",result="error"}'
+        values: '0+1x40'
+      - series: 'worker_job_runs_total{namespace="application",job="integration",pod="i-1",task="sync",result="ok"}'
+        values: '0+0x40'
+      - series: 'worker_job_runs_total{namespace="application",job="integration",pod="i-1",task="purge",result="error"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1'
+      - series: 'worker_job_runs_total{namespace="application",job="integration",pod="i-1",task="purge",result="ok"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1'
+      - series: 'worker_job_runs_total{namespace="application",job="identity",pod="id-1",task="finish_deleted_users",result="panic"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1'
+      - series: 'worker_job_runs_total{namespace="application",job="identity",pod="id-1",task="finish_deleted_users",result="ok"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 38m
+        alertname: WorkerJobFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application, pod: i-1, task: sync}
+            exp_annotations:
+              summary: "sync in i-1 fails 100% of its runs"
+      - eval_time: 35m
+        alertname: WorkerJobPanicked
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application, pod: id-1, task: finish_deleted_users}
+            exp_annotations:
+              summary: "the job finish_deleted_users of id-1 panicked 1 times in 15 minutes"
+              description: "A panic is a bug: the stack is in the logs ('worker every: panic')."

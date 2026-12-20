@@ -1,0 +1,50 @@
+# Alerts of identity (sign in, tokens, registration). Loaded into Grafana Cloud by scripts/load-grafana.sh, next to the generic ones of platform.yaml
+# (ServiceDown, GRPCErrorRatioHigh, GRPCLatencyHigh, WorkerJobStale: the purge of deleted accounts ...). The metrics are identity_* (identity/internal/metrics).
+# These look for an attack or a broken sign in; one wrong password is not an event. `severity` routes the notification (critical: telegram + email).
+groups:
+  - name: identity
+    rules:
+      # sign in is failing for a reason of ours: nobody can get in (any method)
+      - alert: IdentitySignInErrors
+        expr: |
+          sum by (namespace, method) (rate(identity_logins_total{job="identity", result="error"}[10m]))
+            / clamp_min(sum by (namespace, method) (rate(identity_logins_total{job="identity"}[10m])), 0.001) > 0.2
+          and sum by (namespace, method) (rate(identity_logins_total{job="identity"}[10m])) > 0.01
+        for: 10m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the {{ $labels.method }} sign ins fail with an internal error"
+          description: "Look at the logs of the identity pod (PostgreSQL, Redis, the keys). People cannot sign in."
+
+      # most of the attempts are wrong passwords with real volume: credential stuffing or a guess of passwords. The limiter should already refuse them.
+      - alert: IdentitySignInInvalidSpike
+        expr: |
+          sum by (namespace, method) (increase(identity_logins_total{job="identity", result="invalid"}[15m]))
+            / clamp_min(sum by (namespace, method) (increase(identity_logins_total{job="identity"}[15m])), 1) > 0.7
+          and sum by (namespace, method) (increase(identity_logins_total{job="identity"}[15m])) >= 30
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the {{ $labels.method }} sign ins are wrong ({{ $labels.namespace }})"
+          description: "A family does not do this by mistake. Look at the audit log of identity for the addresses; the limiter answers rate_limited when an account is hammered."
+
+      # the limiter is refusing a lot: somebody is hammering (or a client of ours loops on a failing sign in)
+      - alert: IdentitySignInRateLimited
+        expr: sum by (namespace) (increase(identity_logins_total{job="identity", result="rate_limited"}[15m])) > 30
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} sign in attempts were refused by the limiter in 15 minutes"
+
+      # registration is where bots arrive
+      - alert: IdentityRegistrationsSpike
+        expr: sum by (namespace) (increase(identity_registrations_total{job="identity", result=~"ok|rate_limited"}[1h])) > 20
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} registrations (and refusals) in an hour"
+          description: "More than a family registers. If registration is open to anyone, bots find it; close it in the admin app (System settings) if it is not meant to be."
+
+      - alert: IdentityRegistrationErrors
+        expr: sum by (namespace) (increase(identity_registrations_total{job="identity", result="error"}[30m])) > 2
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} registrations failed with an internal error in 30 minutes"

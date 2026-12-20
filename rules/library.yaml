@@ -1,0 +1,115 @@
+# Alerts of library (the ebook service) and library-worker (its background work). Loaded into Grafana Cloud by scripts/load-grafana.sh,
+# next to the generic ones of platform.yaml (ServiceDown, GRPCErrorRatioHigh, PodRestarting ...). The metrics are library_* (library/internal/metrics).
+# Thresholds are a starting point: tune them to the size of the library. `severity` routes the notification (critical: telegram + email, warning: email).
+# The state gauges (library_blobs, library_users_near_quota ...) are read from the database by every API pod, so a rule takes the `max` of them.
+groups:
+  - name: library
+    rules:
+      # the files live on one disk of the node: when it is full an upload fails and so can the next write of the database host
+      - alert: LibraryVolumeLow
+        expr: max by (namespace) (library_volume_free_bytes{job="library"}) / max by (namespace) (library_volume_total_bytes{job="library"}) < 0.15
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "the library volume has {{ $value | humanizePercentage }} free"
+          description: "The ebooks are on the disk of the node (/data/library). Back up and prune, raise the quotas less, or grow the disk. See the dashboard Library."
+
+      - alert: LibraryVolumeAlmostFull
+        expr: max by (namespace) (library_volume_free_bytes{job="library"}) / max by (namespace) (library_volume_total_bytes{job="library"}) < 0.05
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "the library volume has only {{ $value | humanizePercentage }} free: uploads will fail"
+
+      - alert: LibraryDependencyDown
+        expr: min by (namespace, dependency) (library_dependency_up{job="library"}) == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "library cannot reach {{ $labels.dependency }} (postgres, or the volume of the files)"
+          description: "A volume that cannot be read means the hostPath /data/library is gone or not mounted; check the pod and the node."
+
+      # uploads that fail for a reason of ours: a full disk, a bug. Refusals of a bad file or of a full quota are not errors (see the next alerts).
+      - alert: LibraryUploadErrors
+        expr: sum by (namespace) (increase(library_uploads_total{job="library", result="error"}[15m])) > 3
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} uploads failed with an internal error in 15 minutes"
+          description: "Look at the logs of the library pod (upload, store, disk)."
+
+      # people who cannot add books any more: their own quota is used up (an administrator can raise it, or they delete books)
+      - alert: LibraryUsersAtQuota
+        expr: max by (namespace) (library_users_at_quota{job="library"}) > 0
+        for: 6h
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} user(s) have no room left in their library storage"
+          description: "Not an outage: a user at the limit cannot upload. Raise the default or their own limit in the admin app (Library)."
+
+      # files nobody pays for, kept on the disk: clean it in the admin app (Library > System fund > Clean the fund)
+      - alert: LibrarySystemFundHigh
+        expr: max by (namespace) (library_system_fund_bytes{job="library"}) > 5 * 1024 * 1024 * 1024
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: "the system fund holds {{ $value | humanize1024 }}B no user pays for"
+          description: "Open the admin app, page Library, and use Clean the fund: it gives files to holders who have room and collects the files nobody holds."
+
+      # the collector deletes a file nobody holds after its grace (1 h) and runs every 15 min: an older one means it is not working
+      - alert: LibraryOrphansNotCollected
+        expr: max by (namespace) (library_oldest_orphan_age_seconds{job="library"}) > 6 * 3600
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "a file nobody holds has waited {{ $value | humanizeDuration }} for the collector"
+          description: "Check library-worker (LibraryWorkerJobStale, its logs and the volume it mounts)."
+
+  - name: library-worker
+    rules:
+      # a job did not end well for three of its intervals (the interval is a gauge, so every job has its own bound)
+      - alert: LibraryWorkerJobStale
+        expr: |
+          (time() - library_worker_job_last_success_timestamp_seconds{job="library-worker"})
+            > on (namespace, pod, task) (3 * library_worker_job_interval_seconds{job="library-worker"})
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "the job {{ $labels.task }} of library-worker has not ended well for {{ $value | humanizeDuration }}"
+          description: "gc collects the files nobody holds, purge_users removes the data of deleted accounts, orphan_shelves cleans the shelves of deleted workspaces. See the errors in the logs of the pod."
+
+      # a job that has not ended well even once since the pod started, for longer than three of its intervals
+      - alert: LibraryWorkerJobNeverSucceeded
+        expr: |
+          (
+            (time() - process_start_time_seconds{job="library-worker"})
+              > on (namespace, pod) group_right () (3 * library_worker_job_interval_seconds{job="library-worker"})
+          )
+          unless on (namespace, pod, task) library_worker_job_last_success_timestamp_seconds{job="library-worker"}
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "the job {{ $labels.task }} of library-worker has not ended well since {{ $labels.pod }} started"
+
+      - alert: LibraryWorkerRestarting
+        expr: increase(kube_pod_container_status_restarts_total{pod=~"library-worker-.*"}[30m]) > 1
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.pod }} restarted {{ $value | printf \"%.0f\" }} times in 30 minutes"
+
+  # the gauges vanish when a service or its scrape is gone, and an alert on a missing series never fires: these watch for the absence itself
+  - name: library-meta
+    rules:
+      - alert: LibraryMetricsMissing
+        expr: absent(library_dependency_up{job="library"})
+        for: 10m
+        labels: {severity: critical}
+        annotations:
+          summary: "no library metrics for 10 minutes: library is down or Alloy cannot scrape it"
+          description: "Check the library pods, the annotation prometheus.io/scrape (chart application.metrics.enabled) and the Alloy targets."
+
+      - alert: LibraryWorkerMetricsMissing
+        expr: absent(library_worker_job_interval_seconds{job="library-worker"})
+        for: 10m
+        labels: {severity: critical}
+        annotations:
+          summary: "no library-worker metrics for 10 minutes: the worker is down (files of deleted books stay on the disk, deleted accounts are not purged)"

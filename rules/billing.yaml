@@ -1,0 +1,64 @@
+# Alerts of billing (bills, recurring templates, payments and the saga with Finance). Loaded into Grafana Cloud by scripts/load-grafana.sh, next to
+# the generic ones of platform.yaml (ServiceDown, GRPCErrorRatioHigh, WorkerJobStale ... : the jobs of the billing worker are covered there).
+# The metrics are billing_* (billing/internal/metrics). The state gauges are read from the database by every pod, so a rule takes the `max`.
+# Thresholds are a starting point. `severity` routes the notification (critical: telegram + email, warning: email).
+groups:
+  - name: billing
+    rules:
+      # a payment is recorded in the bill first and in Finance second (a saga). The worker marks an operation that is still PENDING after 15 minutes
+      # RECONCILIATION_REQUIRED, so one older than 20 minutes means the `operations` job is not running; FINANCE_POSTED is completed within a minute.
+      - alert: BillingOperationsStuck
+        expr: max by (namespace, status) (billing_payment_operation_oldest_age_seconds{job="billing", status=~"PENDING|FINANCE_POSTED"}) > 20 * 60
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "a {{ $labels.status }} payment operation has waited {{ $value | humanizeDuration }}"
+          description: "Money moved but the bill may not show it. Check the billing worker (the `operations` job, WorkerJobStale) and Finance (GRPCErrorRatioHigh)."
+
+      # the saga could not tell whether Finance posted the payment: a person has to look (the bill shows it as needing reconciliation)
+      - alert: BillingReconciliationRequired
+        expr: max by (namespace) (billing_payment_operations{job="billing", status="RECONCILIATION_REQUIRED"}) > 0
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} payment operation(s) need reconciliation with Finance"
+          description: "Open the bill: the payment is either in Finance and not in the bill, or neither. The worker retries it by itself (finance_reconcile); this stays when it cannot decide."
+
+      # valid payments that disagree with their bill or with Finance (over the amount, another account ...): the owner is meant to review them
+      - alert: BillingPaymentsStuckInReview
+        expr: max by (namespace) (billing_payments_review_oldest_age_seconds{job="billing"}) > 3 * 86400
+        labels: {severity: warning}
+        annotations:
+          summary: "a payment has waited {{ $value | humanizeDuration }} for a review"
+
+      - alert: BillingPeriodGenerationErrors
+        expr: sum by (namespace) (increase(billing_period_generation_errors_total{job="billing"}[1h])) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} template(s) failed to generate their periods in the last hour"
+
+      # the audit events of billing wait in a table of its own until the audit service takes them
+      - alert: BillingAuditOutboxStuck
+        expr: max by (namespace) (billing_audit_outbox_oldest_age_seconds{job="billing"}) > 30 * 60
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "audit events of billing have waited {{ $value | humanizeDuration }} to be delivered"
+          description: "The audit service is down or refuses them (AuditClientDroppingEvents). Nothing is lost while they wait."
+
+      - alert: BillingDependencyDown
+        expr: min by (namespace, dependency) (billing_dependency_up{job="billing"}) == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "billing cannot reach {{ $labels.dependency }}"
+
+  - name: billing-meta
+    rules:
+      - alert: BillingMetricsMissing
+        expr: absent(billing_dependency_up{job="billing"})
+        for: 10m
+        labels: {severity: critical}
+        annotations:
+          summary: "no billing metrics for 10 minutes: billing is down or Alloy cannot scrape it"
+          description: "Check the billing pods, the annotation prometheus.io/scrape (chart application.metrics.enabled) and the Alloy targets."

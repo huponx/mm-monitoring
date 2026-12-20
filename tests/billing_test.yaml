@@ -1,0 +1,96 @@
+# promtool test rules monitoring/tests/billing_test.yaml
+rule_files:
+  - ../rules/billing.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # a PENDING operation older than 20 minutes fires; a fresh one and a COMPLETED count do not
+  - interval: 1m
+    input_series:
+      - series: 'billing_payment_operation_oldest_age_seconds{namespace="application",job="billing",pod="b-1",status="PENDING"}'
+        values: '1500+60x30'
+      - series: 'billing_payment_operation_oldest_age_seconds{namespace="fresh",job="billing",pod="b-2",status="PENDING"}'
+        values: '30x30'
+      - series: 'billing_payment_operation_oldest_age_seconds{namespace="application",job="billing",pod="b-1",status="RECONCILIATION_REQUIRED"}'
+        values: '90000x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: BillingOperationsStuck
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: application, status: PENDING}
+            exp_annotations:
+              summary: "a PENDING payment operation has waited 35m 0s"
+              description: "Money moved but the bill may not show it. Check the billing worker (the `operations` job, WorkerJobStale) and Finance (GRPCErrorRatioHigh)."
+
+  # operations needing reconciliation for an hour
+  - interval: 5m
+    input_series:
+      - series: 'billing_payment_operations{namespace="application",job="billing",pod="b-1",status="RECONCILIATION_REQUIRED"}'
+        values: '2x30'
+      - series: 'billing_payment_operations{namespace="calm",job="billing",pod="b-2",status="RECONCILIATION_REQUIRED"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: BillingReconciliationRequired
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: BillingReconciliationRequired
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application}
+            exp_annotations:
+              summary: "2 payment operation(s) need reconciliation with Finance"
+              description: "Open the bill: the payment is either in Finance and not in the bill, or neither. The worker retries it by itself (finance_reconcile); this stays when it cannot decide."
+
+  # a payment in review for four days, an audit outbox older than half an hour
+  - interval: 5m
+    input_series:
+      - series: 'billing_payments_review_oldest_age_seconds{namespace="application",job="billing",pod="b-1"}'
+        values: '345600x40'
+      - series: 'billing_audit_outbox_oldest_age_seconds{namespace="application",job="billing",pod="b-1"}'
+        values: '3600x40'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: BillingPaymentsStuckInReview
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application}
+            exp_annotations:
+              summary: "a payment has waited 4d 0h 0m 0s for a review"
+      - eval_time: 1h
+        alertname: BillingAuditOutboxStuck
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application}
+            exp_annotations:
+              summary: "audit events of billing have waited 1h 0m 0s to be delivered"
+              description: "The audit service is down or refuses them (AuditClientDroppingEvents). Nothing is lost while they wait."
+
+  - interval: 1m
+    input_series:
+      - series: 'billing_period_generation_errors_total{namespace="application",job="billing",pod="b-1"}'
+        values: '0+1x90'
+      - series: 'billing_dependency_up{namespace="application",job="billing",pod="b-1",dependency="postgres"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: BillingPeriodGenerationErrors
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application}
+            exp_annotations:
+              summary: "60 template(s) failed to generate their periods in the last hour"
+      - eval_time: 10m
+        alertname: BillingDependencyDown
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: application, dependency: postgres}
+            exp_annotations:
+              summary: "billing cannot reach postgres"
+
+  - interval: 1m
+    input_series: []
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: BillingMetricsMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: billing}
+            exp_annotations:
+              summary: "no billing metrics for 10 minutes: billing is down or Alloy cannot scrape it"
+              description: "Check the billing pods, the annotation prometheus.io/scrape (chart application.metrics.enabled) and the Alloy targets."

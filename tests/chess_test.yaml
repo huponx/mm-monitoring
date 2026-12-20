@@ -1,0 +1,77 @@
+# promtool test rules monitoring/tests/chess_test.yaml
+rule_files:
+  - ../rules/chess.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # shards wait and none runs for 20 minutes: fires; shards that are being imported do not
+  - interval: 1m
+    input_series:
+      - series: 'chess_puzzle_import_pending_shards{namespace="application",job="chess-worker",pod="cw-1"}'
+        values: '40x40'
+      - series: 'chess_puzzle_import_running_shards{namespace="application",job="chess-worker",pod="cw-1"}'
+        values: '0x40'
+      - series: 'chess_puzzle_import_pending_shards{namespace="busy",job="chess-worker",pod="cw-2"}'
+        values: '40x40'
+      - series: 'chess_puzzle_import_running_shards{namespace="busy",job="chess-worker",pod="cw-2"}'
+        values: '4x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ChessImportStalled
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: ChessImportStalled
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application}
+            exp_annotations:
+              summary: "40 puzzle import shards wait and none is being imported"
+              description: "Check the chess-worker pods and their logs (the volume /data/imports, the `puzzle_import` job in WorkerJobStale). The imports of the admin app stay at Running."
+
+  # an import that failed within the last hour
+  - interval: 5m
+    input_series:
+      - series: 'chess_puzzle_imports{namespace="application",job="chess-worker",pod="cw-1",status="failed"}'
+        values: '1x12 2x12'
+      - series: 'chess_puzzle_imports{namespace="old",job="chess-worker",pod="cw-2",status="failed"}'
+        values: '3x24'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: ChessImportFailed
+        exp_alerts: []
+      - eval_time: 75m
+        alertname: ChessImportFailed
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application}
+            exp_annotations:
+              summary: "a puzzle import failed in the last hour"
+              description: "The admin app (Chess > Manage puzzles) shows the reason; a bad file or a full database. Upload again once it is fixed: an import can be repeated."
+
+  # an import splitting for hours
+  - interval: 5m
+    input_series:
+      - series: 'chess_puzzle_imports{namespace="application",job="chess-worker",pod="cw-1",status="splitting"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: ChessImportSplittingLong
+        exp_alerts: []
+      - eval_time: 4h
+        alertname: ChessImportSplittingLong
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application}
+            exp_annotations:
+              summary: "a puzzle import has been splitting for over 3 hours"
+
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{namespace="application",pod="chess-worker-abc"}'
+        values: '0+1x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: ChessWorkerRestarting
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application, pod: chess-worker-abc}
+            exp_annotations:
+              summary: "chess-worker-abc restarted 25 times in 30 minutes"
+              description: "The worker ends the games whose flag fell and advances the tournaments: a crash loop leaves games open past their clock."
