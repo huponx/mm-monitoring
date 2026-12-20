@@ -1,0 +1,64 @@
+# promtool test rules monitoring/tests/dictionary_test.yaml
+rule_files:
+  - ../rules/dictionary.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # a job queued for 20 minutes fires; a job that waited one does not
+  - interval: 1m
+    input_series:
+      - series: 'dictionary_export_oldest_queued_age_seconds{namespace="application",job="dictionary",pod="d-1"}'
+        values: '1200+60x30'
+      - series: 'dictionary_export_oldest_queued_age_seconds{namespace="calm",job="dictionary",pod="d-2"}'
+        values: '60x30'
+      - series: 'dictionary_export_leases_expired{namespace="application",job="dictionary",pod="d-1"}'
+        values: '1x30'
+      - series: 'dictionary_export_failed_last_hour{namespace="application",job="dictionary",pod="d-1"}'
+        values: '4x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: DictionaryExportsStuck
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application}
+            exp_annotations:
+              summary: "an export job has waited 30m 0s for dictionary-worker"
+              description: "Check the dictionary-worker pods and the volume (the claim dictionary-files, which it shares with the API); see WorkerJobStale and the logs."
+      - eval_time: 20m
+        alertname: DictionaryExportLeasesExpired
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application}
+            exp_annotations:
+              summary: "1 running export job(s) have lost their worker and nobody took them over"
+      - eval_time: 5m
+        alertname: DictionaryExportsFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application}
+            exp_annotations:
+              summary: "4 export jobs failed in the last hour"
+              description: "The reason is in the job (the admin app, or the logs of dictionary-worker): out of memory on a big list, the volume, a part limit."
+
+  # the cleanup task fails every time
+  - interval: 5m
+    input_series:
+      - series: 'dictionary_tasks_total{namespace="application",job="dictionary-worker",pod="dw-1",type="cleanup",result="error"}'
+        values: '0+1x30'
+      - series: 'dictionary_tasks_total{namespace="application",job="dictionary-worker",pod="dw-1",type="cleanup",result="ok"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: DictionaryTasksFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application, type: cleanup}
+            exp_annotations:
+              summary: "more than half of the cleanup tasks of dictionary-worker fail"
+
+  - interval: 1m
+    input_series: []
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: DictionaryMetricsMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: dictionary}
+            exp_annotations:
+              summary: "no dictionary metrics for 10 minutes: dictionary is down or Alloy cannot scrape it"

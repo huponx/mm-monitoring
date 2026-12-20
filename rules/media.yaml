@@ -1,0 +1,68 @@
+# Alerts of media (the video and audio streaming service). Loaded into Grafana Cloud by scripts/load-grafana.sh, next to the generic ones of
+# platform.yaml (ServiceDown, GRPCErrorRatioHigh, PodRestarting, memory ...). The metrics are media_* (media/internal/metrics).
+# Thresholds are a starting point: tune them to the node (FFmpeg is the heavy part). `severity` routes the notification.
+groups:
+  - name: media
+    rules:
+      # the media directory of the node is gone or empty-mounted: nothing can be played
+      - alert: MediaLibraryMissing
+        expr: min by (namespace) (media_dependency_up{job="media", dependency="library"}) == 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "the media library directory cannot be read"
+          description: "The hostPath /data/media (mm-ansible, role hotpath, item media) is not there or not mounted into the pod."
+
+      # FFmpeg exits with an error on a real share of the jobs (a damaged file, a missing codec, a bad build)
+      - alert: MediaFFmpegErrorsHigh
+        expr: |
+          sum by (namespace, op) (rate(media_ffmpeg_jobs_total{job="media", result="error"}[15m]))
+            / clamp_min(sum by (namespace, op) (rate(media_ffmpeg_jobs_total{job="media", result=~"ok|error|timeout"}[15m])), 0.001) > 0.3
+          and sum by (namespace, op) (rate(media_ffmpeg_jobs_total{job="media"}[15m])) > 0.01
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "more than 30% of the FFmpeg {{ $labels.op }} jobs fail"
+          description: "The stderr of a failed job is in the logs of the media pod. One bad file is not this alert; a share of the jobs is."
+
+      - alert: MediaFFmpegTimeouts
+        expr: sum by (namespace) (increase(media_ffmpeg_jobs_total{job="media", result="timeout"}[30m])) > 3
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} FFmpeg jobs timed out in 30 minutes"
+          description: "The node is too slow for the work (raise MEDIA_JOB_TIMEOUT or the CPU limit), or a file is pathological."
+
+      # people are turned away: every slot was taken for the whole wait
+      - alert: MediaFFmpegBusy
+        expr: sum by (namespace) (increase(media_ffmpeg_jobs_total{job="media", op="busy"}[10m])) > 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "media refused {{ $value | printf \"%.0f\" }} jobs because every FFmpeg slot was taken"
+          description: "Raise MEDIA_MAX_CONCURRENT_JOBS if the node has the CPU for it, or limit the sessions."
+
+      - alert: MediaSessionsNearLimit
+        expr: max by (namespace) (media_sessions_active{job="media"}) / (max by (namespace) (media_sessions_max{job="media"}) > 0) > 0.9
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "media has {{ $value | humanizePercentage }} of the sessions it accepts"
+
+      # the cache keeps itself under its limit by sweeping; over it for long means the sessions in use fill it and cannot be swept
+      - alert: MediaCacheFull
+        expr: max by (namespace) (media_cache_bytes{job="media"}) / (max by (namespace) (media_cache_max_bytes{job="media"}) > 0) > 0.95
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "the media cache is at {{ $value | humanizePercentage }} of its limit"
+          description: "The PVC media-cache (mm-ansible, role application-pvc) or MEDIA_CACHE_MAX_BYTES is too small for the sessions."
+
+  - name: media-meta
+    rules:
+      - alert: MediaMetricsMissing
+        expr: absent(media_dependency_up{job="media"})
+        for: 10m
+        labels: {severity: critical}
+        annotations:
+          summary: "no media metrics for 10 minutes: media is down or Alloy cannot scrape it"
+          description: "Check the media pods, the annotation prometheus.io/scrape (chart application.metrics.enabled) and the Alloy targets."

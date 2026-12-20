@@ -1,0 +1,74 @@
+# promtool test rules monitoring/tests/integration_test.yaml
+rule_files:
+  - ../rules/integration.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # a sync due two hours ago and not taken fires; one that waited ten minutes does not
+  - interval: 5m
+    input_series:
+      - series: 'integration_sync_lag_seconds{namespace="application",job="integration",pod="i-1",provider="evn"}'
+        values: '7200x20'
+      - series: 'integration_sync_lag_seconds{namespace="application",job="integration",pod="i-1",provider="water"}'
+        values: '600x20'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: IntegrationSyncOverdue
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application, provider: evn}
+            exp_annotations:
+              summary: "a due evn sync has waited 2h 0m 0s past its time"
+              description: "The sync loop does not take what is due: see WorkerJobStale (task sync) and the logs of the integration pod; raise INTEGRATION_CONCURRENCY or the batch if the connections have grown."
+
+  # evn fails 8 of 10 syncs an hour with traffic: fires; water fails one of 10: does not; a quiet provider with 2 failures of 2: does not
+  - interval: 1m
+    input_series:
+      - series: 'integration_syncs_total{namespace="application",job="integration",pod="i-1",provider="evn",result="auth_failed"}'
+        values: '0+0.133x120'
+      - series: 'integration_syncs_total{namespace="application",job="integration",pod="i-1",provider="evn",result="ok"}'
+        values: '0+0.033x120'
+      - series: 'integration_syncs_total{namespace="application",job="integration",pod="i-1",provider="water",result="unavailable"}'
+        values: '0+0.0167x120'
+      - series: 'integration_syncs_total{namespace="application",job="integration",pod="i-1",provider="water",result="ok"}'
+        values: '0+0.15x120'
+      - series: 'integration_syncs_total{namespace="application",job="integration",pod="i-1",provider="quiet",result="unavailable"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2'
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: IntegrationProviderFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application, provider: evn}
+            exp_annotations:
+              summary: "more than half of the evn syncs fail"
+              description: "Look at the reasons (the label result of integration_syncs_total) and the provider spec: a changed page or API breaks every connection at once."
+
+  # three of four connections of a provider in error for an hour; one of one is the owner's problem, not this
+  - interval: 5m
+    input_series:
+      - series: 'integration_connections{namespace="application",job="integration",pod="i-1",provider="evn",status="error"}'
+        values: '3x40'
+      - series: 'integration_connections{namespace="application",job="integration",pod="i-1",provider="evn",status="active"}'
+        values: '1x40'
+      - series: 'integration_connections{namespace="application",job="integration",pod="i-1",provider="water",status="error"}'
+        values: '1x40'
+      - series: 'integration_connections{namespace="application",job="integration",pod="i-1",provider="water",status="paused"}'
+        values: '4x40'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: IntegrationProviderConnectionsInError
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application, provider: evn}
+            exp_annotations:
+              summary: "75% of the evn connections are in error or need an action"
+
+  - interval: 1m
+    input_series: []
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: IntegrationMetricsMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: integration}
+            exp_annotations:
+              summary: "no integration metrics for 10 minutes: integration is down or Alloy cannot scrape it"
+              description: "Check the integration pods, the annotation prometheus.io/scrape (chart application.metrics.enabled) and the Alloy targets."

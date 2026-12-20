@@ -1,0 +1,55 @@
+# Alerts of integration (the connections to providers: electricity, bills ... and what they sync). Loaded into Grafana Cloud by scripts/load-grafana.sh,
+# next to the generic ones of platform.yaml (ServiceDown, GRPCErrorRatioHigh, WorkerJobStale ... : the jobs of the sync loop are covered there).
+# The metrics are integration_* (integration/internal/metrics). `provider` is the id of a provider. The state gauges are read from the database by every
+# pod, so a rule takes the `max`. A single connection in error is the owner's to fix (they are told); these look for a problem of a provider or of us.
+groups:
+  - name: integration
+    rules:
+      # something is due and nobody syncs it: the worker is down or too slow for the number of connections
+      - alert: IntegrationSyncOverdue
+        expr: max by (namespace, provider) (integration_sync_lag_seconds{job="integration"}) > 3600
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "a due {{ $labels.provider }} sync has waited {{ $value | humanizeDuration }} past its time"
+          description: "The sync loop does not take what is due: see WorkerJobStale (task sync) and the logs of the integration pod; raise INTEGRATION_CONCURRENCY or the batch if the connections have grown."
+
+      # most of the syncs of a provider fail with some traffic: the provider changed or is down (one connection's wrong password is not this)
+      - alert: IntegrationProviderFailing
+        expr: |
+          sum by (namespace, provider) (increase(integration_syncs_total{job="integration", result!="ok"}[1h]))
+            / clamp_min(sum by (namespace, provider) (increase(integration_syncs_total{job="integration"}[1h])), 1) > 0.5
+          and sum by (namespace, provider) (increase(integration_syncs_total{job="integration"}[1h])) >= 6
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "more than half of the {{ $labels.provider }} syncs fail"
+          description: "Look at the reasons (the label result of integration_syncs_total) and the provider spec: a changed page or API breaks every connection at once."
+
+      # many of the connections of a provider are in error or need an action: it is the provider (or our spec), not one person
+      - alert: IntegrationProviderConnectionsInError
+        expr: |
+          sum by (namespace, provider) (integration_connections{job="integration", status=~"error|action_required"})
+            / clamp_min(sum by (namespace, provider) (integration_connections{job="integration", status!="paused"}), 1) > 0.5
+          and sum by (namespace, provider) (integration_connections{job="integration", status=~"error|action_required"}) >= 2
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the {{ $labels.provider }} connections are in error or need an action"
+
+      - alert: IntegrationDependencyDown
+        expr: min by (namespace, dependency) (integration_dependency_up{job="integration"}) == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "integration cannot reach {{ $labels.dependency }}"
+
+  - name: integration-meta
+    rules:
+      - alert: IntegrationMetricsMissing
+        expr: absent(integration_dependency_up{job="integration"})
+        for: 10m
+        labels: {severity: critical}
+        annotations:
+          summary: "no integration metrics for 10 minutes: integration is down or Alloy cannot scrape it"
+          description: "Check the integration pods, the annotation prometheus.io/scrape (chart application.metrics.enabled) and the Alloy targets."

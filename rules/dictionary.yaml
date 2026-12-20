@@ -1,0 +1,57 @@
+# Alerts of dictionary (the dictionary and flash cards) and dictionary-worker (the export jobs and the cleanup). Loaded into Grafana Cloud by
+# scripts/load-grafana.sh, next to the generic ones of platform.yaml (ServiceDown, GRPCErrorRatioHigh, memory: the worker builds decks in memory).
+# The export jobs are rows in PostgreSQL that the worker takes, so the API reports them (dictionary_export_*); the worker reports its tasks
+# (dictionary_tasks_total). Every pod of the API reports the same numbers: a rule takes the `max`.
+groups:
+  - name: dictionary
+    rules:
+      # without the worker an export job stays `queued` for ever (the page of the user waits)
+      - alert: DictionaryExportsStuck
+        expr: max by (namespace) (dictionary_export_oldest_queued_age_seconds{job="dictionary"}) > 15 * 60
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "an export job has waited {{ $value | humanizeDuration }} for dictionary-worker"
+          description: "Check the dictionary-worker pods and the volume (the claim dictionary-files, which it shares with the API); see WorkerJobStale and the logs."
+
+      # a worker took a job and died: another replica takes it over when the lease ends; a lease that stays expired means none does
+      - alert: DictionaryExportLeasesExpired
+        expr: max by (namespace) (dictionary_export_leases_expired{job="dictionary"}) > 0
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} running export job(s) have lost their worker and nobody took them over"
+
+      - alert: DictionaryExportsFailing
+        expr: max by (namespace) (dictionary_export_failed_last_hour{job="dictionary"}) >= 3
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} export jobs failed in the last hour"
+          description: "The reason is in the job (the admin app, or the logs of dictionary-worker): out of memory on a big list, the volume, a part limit."
+
+      # the tasks the administrators start (the cleanup): most of the runs fail
+      - alert: DictionaryTasksFailing
+        expr: |
+          sum by (namespace, type) (increase(dictionary_tasks_total{result="error"}[1h]))
+            / clamp_min(sum by (namespace, type) (increase(dictionary_tasks_total[1h])), 1) > 0.5
+          and sum by (namespace, type) (increase(dictionary_tasks_total[1h])) >= 3
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "more than half of the {{ $labels.type }} tasks of dictionary-worker fail"
+
+      - alert: DictionaryWorkerRestarting
+        expr: increase(kube_pod_container_status_restarts_total{pod=~"dictionary-worker-.*"}[30m]) > 1
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.pod }} restarted {{ $value | printf \"%.0f\" }} times in 30 minutes"
+          description: "A deck is built in memory (up to 50 MiB a part): a restart on OOM kills it. Raise the memory limit with DICTIONARY_EXPORT_PART_MAX_BYTES_CEILING."
+
+  - name: dictionary-meta
+    rules:
+      - alert: DictionaryMetricsMissing
+        expr: absent(dictionary_dependency_up{job="dictionary"})
+        for: 10m
+        labels: {severity: critical}
+        annotations:
+          summary: "no dictionary metrics for 10 minutes: dictionary is down or Alloy cannot scrape it"

@@ -822,12 +822,82 @@
       "id": 28
     },
     {
+      "id": 32,
+      "type": "row",
+      "title": "Background jobs",
+      "gridPos": {
+        "x": 0,
+        "y": 82,
+        "w": 24,
+        "h": 1
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 33,
+      "type": "timeseries",
+      "title": "Age of the last good run, by job",
+      "description": "Jobs named with worker.EveryName (worker_job_*). The alert WorkerJobStale fires at three intervals (at least five minutes).",
+      "gridPos": {
+        "x": 0,
+        "y": 83,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "time() - max by (task) (worker_job_last_success_timestamp_seconds{job=~\"$service\"})",
+          "legendFormat": "{{task}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 34,
+      "type": "timeseries",
+      "title": "Job runs per hour by result",
+      "gridPos": {
+        "x": 12,
+        "y": 83,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "sum by (task, result) (increase(worker_job_runs_total{job=~\"$service\"}[1h]))",
+          "legendFormat": "{{task}} {{result}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
       "type": "row",
       "title": "Logs",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 82,
+        "y": 91,
         "w": 24,
         "h": 1
       },
@@ -839,7 +909,7 @@
       "title": "Log volume by pod",
       "gridPos": {
         "x": 0,
-        "y": 83,
+        "y": 92,
         "w": 24,
         "h": 6
       },
@@ -873,7 +943,7 @@
       "title": "Logs",
       "gridPos": {
         "x": 0,
-        "y": 89,
+        "y": 98,
         "w": 24,
         "h": 12
       },

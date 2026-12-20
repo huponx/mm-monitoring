@@ -16,16 +16,23 @@ scripts/                   load-grafana.sh (publish), check-monitoring.sh (offli
 
 | File | What |
 |---|---|
-| `rules/platform.yaml` | Everything generic, written over labels (`job`, `namespace`, `pod`, `route`, `grpc_service`), never over a service name: `ServiceDown`, `GRPCErrorRatioHigh`, `GRPCLatencyHigh`, `HTTP5xxRatioHigh` (services and ingress), `JobFailed` (bvchain, bvreport), `PodRestarting`, `PodNotReady`, `PodNearResourceLimit` (memory and CPU throttling, only where a limit exists), `AutoscalerAtMax`, `NodeDiskFilling`, `NodeMemoryHigh` |
+| `rules/platform.yaml` | Everything generic, written over labels (`job`, `namespace`, `pod`, `route`, `grpc_service`), never over a service name: `ServiceDown`, `GRPCErrorRatioHigh`, `GRPCLatencyHigh`, `HTTP5xxRatioHigh` (services and ingress), `JobFailed` (bvchain, bvreport), `PodRestarting`, `PodNotReady`, `PodNearResourceLimit` (memory and CPU throttling, only where a limit exists), `AutoscalerAtMax`, `NodeDiskFilling`, `NodeMemoryHigh`, and for the **background jobs of every service** (`worker_job_*`, any job started with `worker.Every` and `worker.EveryName`): `WorkerJobStale`, `WorkerJobNeverSucceeded`, `WorkerJobFailing`, `WorkerJobPanicked` |
 | `rules/gatekeeper.yaml` | `POST /graphql` of the gateway (`gatekeeper_graphql_*`): `GraphQLInvalidRequests` (a web app and the gateway disagree on a field), `GraphQLFieldErrorsHigh`, `GraphQLRateLimited`, `GraphQLDocumentsRefused` |
 | `rules/courier.yaml` | The queue and the deliveries (`courier_*`), `CourierMetricsMissing`, `CourierWorkerRestarting` |
-| `dashboards/platform.json` | **One generic dashboard for every service**, picked with the `service` variable (RED, pods against requests and limits, replicas, autoscaler, ingress). A new service appears as soon as its chart sets `application.metrics.enabled` |
-| `dashboards/{courier,identity,gatekeeper,dictionary-worker}.json` | Only for a service with metrics of its own |
+| `rules/library.yaml` | The ebook service and its worker (`library_*`): `LibraryVolumeLow`, `LibraryVolumeAlmostFull`, `LibraryDependencyDown`, `LibraryUploadErrors`, `LibraryUsersAtQuota`, `LibrarySystemFundHigh`, `LibraryOrphansNotCollected`, `LibraryWorkerJobStale`, `LibraryWorkerJobNeverSucceeded`, `LibraryWorkerRestarting`, `LibraryMetricsMissing`, `LibraryWorkerMetricsMissing` |
+| `rules/identity.yaml` | Sign in and registration (`identity_*`): `IdentitySignInErrors` (critical), `IdentitySignInInvalidSpike`, `IdentitySignInRateLimited`, `IdentityRegistrationsSpike`, `IdentityRegistrationErrors` |
+| `rules/chess.yaml` | Puzzle imports and the worker (`chess_puzzle_import*`): `ChessImportStalled`, `ChessImportSplittingLong`, `ChessImportFailed`, `ChessWorkerRestarting` |
+| `rules/dictionary.yaml` | Export jobs and the worker (`dictionary_export_*`, `dictionary_tasks_total`): `DictionaryExportsStuck`, `DictionaryExportLeasesExpired`, `DictionaryExportsFailing`, `DictionaryTasksFailing`, `DictionaryWorkerRestarting`, `DictionaryMetricsMissing` |
+| `rules/billing.yaml` | Bills and payments (`billing_*`): `BillingOperationsStuck` (critical), `BillingReconciliationRequired`, `BillingPaymentsStuckInReview`, `BillingPeriodGenerationErrors`, `BillingAuditOutboxStuck`, `BillingDependencyDown`, `BillingMetricsMissing` |
+| `rules/integration.yaml` | Provider connections and their syncs (`integration_*`): `IntegrationSyncOverdue`, `IntegrationProviderFailing`, `IntegrationProviderConnectionsInError`, `IntegrationDependencyDown`, `IntegrationMetricsMissing` |
+| `rules/media.yaml` | The streaming service (`media_*`): `MediaLibraryMissing`, `MediaFFmpegErrorsHigh`, `MediaFFmpegTimeouts`, `MediaFFmpegBusy`, `MediaSessionsNearLimit`, `MediaCacheFull`, `MediaMetricsMissing` |
+| `dashboards/platform.json` | **One generic dashboard for every service**, picked with the `service` variable (RED, the background jobs, pods against requests and limits, replicas, autoscaler, ingress). A new service appears as soon as its chart sets `application.metrics.enabled` |
+| `dashboards/{courier,identity,gatekeeper,dictionary-worker,library,media,billing,integration,chess}.json` | Only for a service with metrics of its own |
 
 ## Severity and notifications
 
 Every rule carries a `severity` label. Grafana Cloud routes on it (set up in the UI, once; `SETUP.md`): `critical` goes to Telegram and email, `warning` to email only.
-`critical`: `ServiceDown`, `GRPCErrorRatioHigh`, `HTTP5xxRatioHigh`, `JobFailed`, `NodeDiskFilling`, `CourierDeliveryDead`, `CourierQueueStuck`, `CourierDependencyDown`, `CourierMetricsMissing`.
+`critical`: `ServiceDown`, `GRPCErrorRatioHigh`, `HTTP5xxRatioHigh`, `JobFailed`, `NodeDiskFilling`, `CourierDeliveryDead`, `CourierQueueStuck`, `CourierDependencyDown`, `CourierMetricsMissing`, `LibraryVolumeAlmostFull`, `LibraryDependencyDown`, `LibraryMetricsMissing`, `LibraryWorkerMetricsMissing`, `MediaLibraryMissing`, `MediaMetricsMissing`, `BillingOperationsStuck`, `BillingDependencyDown`, `BillingMetricsMissing`, `IntegrationDependencyDown`, `IntegrationMetricsMissing`, `IdentitySignInErrors`, `DictionaryMetricsMissing`.
 `warning`: latency, restarts, not ready, near a limit, autoscaler at max, memory high, the rest of courier's.
 
 ## Rule of use

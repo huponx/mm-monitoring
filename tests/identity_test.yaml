@@ -1,0 +1,81 @@
+# promtool test rules monitoring/tests/identity_test.yaml
+rule_files:
+  - ../rules/identity.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # a quarter of the password sign ins fail with an internal error: fires; the same with almost no traffic does not
+  - interval: 1m
+    input_series:
+      - series: 'identity_logins_total{namespace="application",job="identity",pod="i-1",method="password",result="error"}'
+        values: '0+3x40'
+      - series: 'identity_logins_total{namespace="application",job="identity",pod="i-1",method="password",result="ok"}'
+        values: '0+9x40'
+      - series: 'identity_logins_total{namespace="quiet",job="identity",pod="i-2",method="password",result="error"}'
+        values: '0x40'
+      - series: 'identity_logins_total{namespace="quiet",job="identity",pod="i-2",method="password",result="ok"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: IdentitySignInErrors
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: application, method: password}
+            exp_annotations:
+              summary: "25% of the password sign ins fail with an internal error"
+              description: "Look at the logs of the identity pod (PostgreSQL, Redis, the keys). People cannot sign in."
+
+  # 9 of 10 attempts are wrong with 40 in 15 minutes: fires; a family that mistypes (3 of 10, few attempts) does not
+  - interval: 1m
+    input_series:
+      - series: 'identity_logins_total{namespace="attacked",job="identity",pod="i-1",method="password",result="invalid"}'
+        values: '0+3x60'
+      - series: 'identity_logins_total{namespace="attacked",job="identity",pod="i-1",method="password",result="ok"}'
+        values: '0+0.3x60'
+      - series: 'identity_logins_total{namespace="home",job="identity",pod="i-2",method="password",result="invalid"}'
+        values: '0+0.1x60'
+      - series: 'identity_logins_total{namespace="home",job="identity",pod="i-2",method="password",result="ok"}'
+        values: '0+0.2x60'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: IdentitySignInInvalidSpike
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: attacked, method: password}
+            exp_annotations:
+              summary: "90.91% of the password sign ins are wrong (attacked)"
+              description: "A family does not do this by mistake. Look at the audit log of identity for the addresses; the limiter answers rate_limited when an account is hammered."
+
+  # the limiter refuses 2 a minute
+  - interval: 1m
+    input_series:
+      - series: 'identity_logins_total{namespace="application",job="identity",pod="i-1",method="password",result="rate_limited"}'
+        values: '0+3x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: IdentitySignInRateLimited
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application}
+            exp_annotations:
+              summary: "45 sign in attempts were refused by the limiter in 15 minutes"
+
+  # registrations: bots find an open registration
+  - interval: 5m
+    input_series:
+      - series: 'identity_registrations_total{namespace="application",job="identity",pod="i-1",result="ok"}'
+        values: '0+4x30'
+      - series: 'identity_registrations_total{namespace="application",job="identity",pod="i-1",result="error"}'
+        values: '0+1x30'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: IdentityRegistrationsSpike
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application}
+            exp_annotations:
+              summary: "48 registrations (and refusals) in an hour"
+              description: "More than a family registers. If registration is open to anyone, bots find it; close it in the admin app (System settings) if it is not meant to be."
+      - eval_time: 1h
+        alertname: IdentityRegistrationErrors
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application}
+            exp_annotations:
+              summary: "6 registrations failed with an internal error in 30 minutes"
