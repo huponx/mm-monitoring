@@ -1,0 +1,56 @@
+# Alerts of the transcoder (ffmpeg on the videos and recordings of timeline) and its worker. The generic ones of platform.yaml cover calls,
+# pods and background jobs. The metrics are transcoder_* (transcoder/internal/metrics). Thresholds are a starting point.
+groups:
+  - name: transcoder
+    rules:
+      - alert: TranscoderDiskLow
+        expr: |
+          min by (namespace) (transcoder_disk_free_bytes{job="transcoder"}) < max by (namespace) (transcoder_disk_min_free_bytes{job="transcoder"})
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "the disk of the transcoder is below its reserve: uploads are refused"
+          description: "Free space on the node of /data/transcoder, or lower TRANSCODER_MIN_FREE_BYTES."
+
+      - alert: TranscoderQueueStuck
+        expr: |
+          max by (namespace, kind) (transcoder_queue_oldest_waiting_seconds{job="transcoder-worker"}) > 1800
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "a {{ $labels.kind }} job has waited more than 30 minutes"
+          description: "The worker does not take work, or one long job holds it. Look at the logs of transcoder-worker."
+
+      - alert: TranscoderPreviewSlow
+        expr: |
+          max by (namespace) (transcoder_queue_oldest_waiting_seconds{job="transcoder-worker", kind="preview"}) > 300
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "a preview has waited more than 5 minutes"
+          description: "A person waits to cut a video. Long conversions hold the worker: TRANSCODER_CONCURRENCY."
+
+      - alert: TranscoderTasksFailing
+        expr: |
+          sum by (namespace, result) (increase(transcoder_tasks_total{job="transcoder-worker", result=~"failed|store_failed"}[30m])) > 2
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} tasks ended with {{ $labels.result }} in 30 minutes"
+          description: "store_failed: the bucket or TRANSCODER_OUTPUT_HOSTS. failed: ffmpeg, see the logs of transcoder-worker."
+
+      - alert: TranscoderUploadErrors
+        expr: |
+          sum by (namespace) (increase(transcoder_upload_parts_total{job="transcoder", result=~"error|no_room"}[15m])) > 5
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} parts of uploads could not be kept in 15 minutes"
+          description: "No room on the disk, or the directory cannot be written. See the logs of transcoder."
+
+      - alert: TranscoderMetricsMissing
+        expr: |
+          absent(transcoder_disk_free_bytes{job="transcoder"}) or absent(transcoder_queue_jobs{job="transcoder-worker"})
+        for: 15m
+        labels: {severity: critical}
+        annotations:
+          summary: "no metrics of the transcoder or of its worker"
+          description: "They are not deployed, not scraped, or gone. Without the worker no video is ever finished."

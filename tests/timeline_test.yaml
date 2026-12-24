@@ -1,0 +1,36 @@
+# promtool test rules tests/timeline_test.yaml
+rule_files:
+  - ../rules/timeline.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # half of the calls fail: fires; a few among many do not
+  - interval: 1m
+    input_series:
+      - {series: 'timeline_storage_requests_total{namespace="application",job="timeline",op="get",result="error"}', values: '0+10x30'}
+      - {series: 'timeline_storage_requests_total{namespace="application",job="timeline",op="get",result="ok"}', values: '0+10x30'}
+      - {series: 'timeline_storage_requests_total{namespace="fine",job="timeline",op="get",result="error"}', values: '0+1x30'}
+      - {series: 'timeline_storage_requests_total{namespace="fine",job="timeline",op="get",result="ok"}', values: '0+100x30'}
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: TimelineStorageErrors
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: application}
+            exp_annotations:
+              summary: "more than 10% of the calls of the bucket fail"
+              description: "Files cannot be read or saved. Check R2 and the access keys; the reason is in the logs of timeline."
+  # a video that has been processing for too long, and no TimelineMetricsMissing while the gauge is there
+  - interval: 1m
+    input_series:
+      - {series: 'timeline_video_oldest_processing_seconds{namespace="application",job="timeline"}', values: '4000x30'}
+      - {series: 'timeline_video_jobs_processing{namespace="application",job="timeline"}', values: '1x30'}
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: TimelineVideosStuck
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: application}
+            exp_annotations:
+              summary: "a video or recording has been processing for more than an hour"
+              description: "The transcoder has not finished it, or the job videos cannot ask it."
+      - {eval_time: 20m, alertname: TimelineMetricsMissing, exp_alerts: []}

@@ -26,13 +26,15 @@ scripts/                   load-grafana.sh (publish), check-monitoring.sh (offli
 | `rules/billing.yaml` | Bills and payments (`billing_*`): `BillingOperationsStuck` (critical), `BillingReconciliationRequired`, `BillingPaymentsStuckInReview`, `BillingPeriodGenerationErrors`, `BillingAuditOutboxStuck`, `BillingDependencyDown`, `BillingMetricsMissing` |
 | `rules/integration.yaml` | Provider connections and their syncs (`integration_*`): `IntegrationSyncOverdue`, `IntegrationProviderFailing`, `IntegrationProviderConnectionsInError`, `IntegrationDependencyDown`, `IntegrationMetricsMissing` |
 | `rules/media.yaml` | The streaming service (`media_*`): `MediaLibraryMissing`, `MediaFFmpegErrorsHigh`, `MediaFFmpegTimeouts`, `MediaFFmpegBusy`, `MediaSessionsNearLimit`, `MediaCacheFull`, `MediaMetricsMissing` |
+| `rules/timeline.yaml` | LifeTime (`timeline_*`): `TimelineStorageErrors`, `TimelineVideosStuck`, `TimelineVideosFailing`, `TimelineFileDeleteFailing`, `TimelineFileTrashBacklog`, `TimelineMetricsMissing` |
+| `rules/transcoder.yaml` | ffmpeg and its worker (`transcoder_*`): `TranscoderDiskLow`, `TranscoderQueueStuck`, `TranscoderPreviewSlow`, `TranscoderTasksFailing`, `TranscoderUploadErrors`, `TranscoderMetricsMissing` |
 | `dashboards/platform.json` | **One generic dashboard for every service**, picked with the `service` variable (RED, the background jobs, pods against requests and limits, replicas, autoscaler, ingress). A new service appears as soon as its chart sets `application.metrics.enabled` |
-| `dashboards/{courier,identity,gatekeeper,dictionary-worker,library,media,billing,integration,chess}.json` | Only for a service with metrics of its own |
+| `dashboards/{courier,identity,gatekeeper,dictionary-worker,library,media,billing,integration,chess,timeline,transcoder}.json` | Only for a service with metrics of its own |
 
 ## Severity and notifications
 
 Every rule carries a `severity` label. Grafana Cloud routes on it (set up in the UI, once; `SETUP.md`): `critical` goes to Telegram and email, `warning` to email only.
-`critical`: `ServiceDown`, `GRPCErrorRatioHigh`, `HTTP5xxRatioHigh`, `JobFailed`, `NodeDiskFilling`, `CourierDeliveryDead`, `CourierQueueStuck`, `CourierDependencyDown`, `CourierMetricsMissing`, `LibraryVolumeAlmostFull`, `LibraryDependencyDown`, `LibraryMetricsMissing`, `LibraryWorkerMetricsMissing`, `MediaLibraryMissing`, `MediaMetricsMissing`, `BillingOperationsStuck`, `BillingDependencyDown`, `BillingMetricsMissing`, `IntegrationDependencyDown`, `IntegrationMetricsMissing`, `IdentitySignInErrors`, `DictionaryMetricsMissing`.
+`critical`: `ServiceDown`, `GRPCErrorRatioHigh`, `HTTP5xxRatioHigh`, `JobFailed`, `NodeDiskFilling`, `CourierDeliveryDead`, `CourierQueueStuck`, `CourierDependencyDown`, `CourierMetricsMissing`, `LibraryVolumeAlmostFull`, `LibraryDependencyDown`, `LibraryMetricsMissing`, `LibraryWorkerMetricsMissing`, `MediaLibraryMissing`, `MediaMetricsMissing`, `BillingOperationsStuck`, `BillingDependencyDown`, `BillingMetricsMissing`, `IntegrationDependencyDown`, `IntegrationMetricsMissing`, `IdentitySignInErrors`, `DictionaryMetricsMissing`, `TimelineStorageErrors`, `TimelineMetricsMissing`, `TranscoderDiskLow`, `TranscoderQueueStuck`, `TranscoderMetricsMissing`.
 `warning`: latency, restarts, not ready, near a limit, autoscaler at max, memory high, the rest of courier's.
 
 ## Rule of use
