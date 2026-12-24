@@ -1,0 +1,43 @@
+# promtool test rules tests/transcoder_test.yaml
+rule_files:
+  - ../rules/transcoder.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # below the reserve and a clip that waits: both fire; the metrics are there, so no TranscoderMetricsMissing
+  - interval: 1m
+    input_series:
+      - {series: 'transcoder_disk_free_bytes{namespace="application",job="transcoder"}', values: '10x60'}
+      - {series: 'transcoder_disk_min_free_bytes{namespace="application",job="transcoder"}', values: '20x60'}
+      - {series: 'transcoder_queue_oldest_waiting_seconds{namespace="application",job="transcoder-worker",kind="clip"}', values: '2000x60'}
+      - {series: 'transcoder_queue_jobs{namespace="application",job="transcoder-worker",kind="clip",state="waiting"}', values: '1x60'}
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: TranscoderDiskLow
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: application}
+            exp_annotations:
+              summary: "the disk of the transcoder is below its reserve: uploads are refused"
+              description: "Free space on the node of /data/transcoder, or lower TRANSCODER_MIN_FREE_BYTES."
+      - eval_time: 20m
+        alertname: TranscoderQueueStuck
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: application, kind: clip}
+            exp_annotations:
+              summary: "a clip job has waited more than 30 minutes"
+              description: "The worker does not take work, or one long job holds it. Look at the logs of transcoder-worker."
+      - {eval_time: 20m, alertname: TranscoderMetricsMissing, exp_alerts: []}
+  # nothing is scraped
+  - interval: 1m
+    input_series: []
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: TranscoderMetricsMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, job: transcoder}
+            exp_annotations: &missing
+              summary: "no metrics of the transcoder or of its worker"
+              description: "They are not deployed, not scraped, or gone. Without the worker no video is ever finished."
+          - exp_labels: {severity: critical, job: transcoder-worker}
+            exp_annotations: *missing

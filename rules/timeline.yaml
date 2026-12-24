@@ -1,0 +1,59 @@
+# Alerts of timeline: videos and recordings on their way, the bucket and the removed files. The generic ones of platform.yaml cover
+# calls, pods and background jobs. The metrics are timeline_* (timeline/internal/metrics). Thresholds are a starting point.
+groups:
+  - name: timeline
+    rules:
+      - alert: TimelineStorageErrors
+        expr: |
+          sum by (namespace) (increase(timeline_storage_requests_total{job="timeline", result="error"}[10m])) > 5
+          and sum by (namespace) (rate(timeline_storage_requests_total{job="timeline", result="error"}[10m]))
+            / sum by (namespace) (rate(timeline_storage_requests_total{job="timeline"}[10m])) > 0.1
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "more than 10% of the calls of the bucket fail"
+          description: "Files cannot be read or saved. Check R2 and the access keys; the reason is in the logs of timeline."
+
+      - alert: TimelineVideosStuck
+        expr: |
+          max by (namespace) (timeline_video_oldest_processing_seconds{job="timeline"}) > 3600
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "a video or recording has been processing for more than an hour"
+          description: "The transcoder has not finished it, or the job videos cannot ask it."
+
+      - alert: TimelineVideosFailing
+        expr: |
+          sum by (namespace) (increase(timeline_video_jobs_total{job="timeline", result=~"failed|expired|too_large"}[1h])) > 2
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} videos or recordings failed in an hour"
+          description: "Not a bad file of a user: look at transcoder-worker."
+
+      - alert: TimelineFileDeleteFailing
+        expr: |
+          max by (namespace) (timeline_file_trash_failed{job="timeline"}) > 0
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: "objects of removed files cannot be deleted"
+          description: "Removed files still take space in the bucket. See the job file_clean in the logs of timeline."
+
+      - alert: TimelineFileTrashBacklog
+        expr: |
+          max by (namespace) (timeline_file_trash_due{job="timeline"}) > 500
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} removed files wait to be deleted"
+          description: "The job file_clean does not keep up or does not run."
+
+      - alert: TimelineMetricsMissing
+        expr: |
+          absent(timeline_video_jobs_processing{job="timeline"})
+        for: 15m
+        labels: {severity: critical}
+        annotations:
+          summary: "no metrics of timeline"
+          description: "The service is not deployed, not scraped, or gone."
